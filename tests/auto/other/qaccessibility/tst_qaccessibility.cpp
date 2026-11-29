@@ -216,6 +216,7 @@ private slots:
     void listTest();
     void treeTest();
     void tableTest();
+    void tableModelChangeReentrancy();
     void rootIndexView();
 
     void uniqueIdTest();
@@ -3718,6 +3719,60 @@ void tst_QAccessibility::tableTest()
     tvHolder.reset();
     QVERIFY(!QAccessible::accessibleInterface(id00));
     QTestAccessibility::clearEvents();
+}
+
+void tst_QAccessibility::tableModelChangeReentrancy()
+{
+    QStandardItemModel model(40, 5);
+    QTableView view;
+    view.setModel(&model);
+    view.resize(400, 300);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QAccessibleInterface *viewInterface = QAccessible::queryAccessibleInterface(&view);
+    QVERIFY(viewInterface);
+    QAccessibleTableInterface *table = viewInterface->tableInterface();
+    QVERIFY(table);
+
+    // Populate part of the cache so that modelChange() has entries to iterate.
+    QVERIFY(table->cellAt(0, 0));
+    QVERIFY(table->cellAt(1, 1));
+
+    // A platform accessibility backend may query children while the
+    // ObjectDestroyed event for a removed cell is delivered, which caches them
+    // in childToId. Simulate that here.
+    QAccessibleInterface *reentrantCell = nullptr;
+    bool armed = false;
+    bool cached = false;
+    QTestAccessibility::setUpdateHandler([&](QAccessibleEvent *event) {
+        if (!armed || cached || event->type() != QAccessible::ObjectDestroyed)
+            return;
+        cached = true;
+        for (int row = 1; row < model.rowCount(); ++row) {
+            for (int column = 0; column < model.columnCount(); ++column) {
+                QAccessibleInterface *cell = table->cellAt(row, column);
+                if (!reentrantCell)
+                    reentrantCell = cell;
+            }
+        }
+    });
+
+    armed = true;
+    QAccessibleTableModelChangeEvent event(&view, QAccessibleTableModelChangeEvent::ModelReset);
+    QAccessible::updateAccessibility(&event);
+    armed = false;
+    QTestAccessibility::setUpdateHandler([](QAccessibleEvent *) {});
+
+    QVERIFY(cached);
+    QVERIFY(reentrantCell);
+
+    // The re-entrantly cached child must survive the model change. Before the
+    // fix, childToId was cleared after the deletion loop and the entry was
+    // lost (or the iteration corrupted the cache).
+    const QAccessible::Id reentrantId = QAccessible::uniqueId(reentrantCell);
+    QVERIFY(table->cellAt(1, 0) == reentrantCell);
+    QCOMPARE(QAccessible::uniqueId(table->cellAt(1, 0)), reentrantId);
 }
 
 void tst_QAccessibility::rootIndexView()
