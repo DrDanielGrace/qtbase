@@ -32,6 +32,13 @@ void QCocoaAccessibility::notifyAccessibilityUpdate(QAccessibleEvent *event)
 {
     if (!isActive() || !event->accessibleInterface() || !event->accessibleInterface()->isValid())
         return;
+    // There is nothing to notify for a destroyed interface: the element is
+    // removed from the cache right after this event has been delivered. Creating
+    // one here would build accessibility elements for an interface that is
+    // already being torn down, which can crash for table cells whose row and
+    // column indices are no longer valid.
+    if (event->type() == QAccessible::ObjectDestroyed)
+        return;
     QMacAccessibilityElement *element = [QMacAccessibilityElement elementWithId: event->uniqueId()];
     if (!element) {
         qWarning("QCocoaAccessibility::notifyAccessibilityUpdate: invalid element");
